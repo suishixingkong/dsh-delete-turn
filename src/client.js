@@ -1,20 +1,25 @@
 // dsh-delete-turn - browser half.
 //
-// Two entry points:
+// The primary surface is the official Statistics tab
+// (`@deepseek-ai/dsh-experimental-client-ui-stats`): a per-session controller
+// mounted through `conversation.input.overlay` renders the confirmation dialog
+// and the batch bar, while a frame-coalesced DOM pass decorates the stats
+// table's step rows with a delete button, a checkbox and a deleted badge.
 //
-//   * the assistant reply action, mounted through the official
-//     `conversation.chat.assistant-actions` list slot (the owner hands it the
-//     durable message id);
-//   * a per-session controller mounted through `conversation.input.overlay`
-//     that renders the confirmation dialog and enhances the rows the host UI
-//     exposes no action slot for: user messages, injected context rows, tool
-//     cards, process rows and failure rows.
+// The conversation tab restores its original per-step delete entries: reasoning
+// cards (`.dshdt-think-action`) and tool-call / pending assistant-step rows get a
+// trash button aimed at `{ mode:'step', seq }`. The Session-header multi-select
+// toggle is restored too: every other multi-select target (user messages,
+// contexts, replies, turn tails) carries a badge-only host whose checkbox appears
+// only while that mode is on. No assistant-actions / user-actions chat slots are
+// registered, so there are no single-row message/turn/reply buttons and no
+// queue-recall entry. The Chat snapshot also hides already-deleted rows and keeps
+// the ledger fresh.
 //
-// Row targeting reads the official `useChat` standard hook (the ChatSnapshot
-// keyed by the same `data-chat-flow-key` the DOM publishes) plus the official
-// `data-chat-flow-*` anchors. No React fiber introspection and no CSS-module
-// class hashing are involved, so a host UI refactor cannot silently detach the
-// actions.
+// Step rows are addressed by `(turn, step)`; the host resolves that pair against
+// the live surface. All user-facing copy comes from the plugin's own locale
+// dictionaries, and the official statistics markup is read through row
+// structure + class tokens + localized step labels (see applyStatsDom).
 //
 // The module is a classic client bundle (client-modules protocol): it
 // registers a factory with window.__ModuleLoader__ and returns apply().
@@ -49,6 +54,13 @@ window.__ModuleLoader__.load({
     // background cost. 15 s keeps the safety net without paying for it 30x a
     // minute.
     const PASS_SAFETY_INTERVAL_MS = 15000
+
+    // 对话页恢复原有「删除这一步」入口：思考卡与工具调用卡（以及尚未拿到
+    // messageId 的助手步骤卡）仍可单步删除；标题栏多选入口也恢复，用户消息、
+    // 注入上下文、回复/尾部行在进入多选模式时出现勾选框（badge-only 宿主，
+    // 不显示单删按钮）。消息/整轮/回复的单个删除按钮仍不显示；已删除的行由
+    // 只读可见性 pass 隐藏。
+    const CHAT_STEP_CONTROLS_ENABLED = true
 
     // --- preferences ----------------------------------------------------------
     //
@@ -232,6 +244,7 @@ window.__ModuleLoader__.load({
       'select.unit': '项',
       'select.delete': '删除选中',
       'select.cancel': '取消',
+      'stats.deleted': '已删除',
       'config.ask': '删除时询问',
       'config.hint.ask': '每次删除前都会弹出确认框。',
       'config.hint.auto': '删除会直接执行，不再询问。',
@@ -285,6 +298,7 @@ window.__ModuleLoader__.load({
       'select.unit': '',
       'select.delete': 'Delete selected',
       'select.cancel': 'Cancel',
+      'stats.deleted': 'Deleted',
       'config.ask': 'Ask before deleting',
       'config.hint.ask': 'Show a confirmation dialog before every deletion.',
       'config.hint.auto': 'Delete right away without asking.',
@@ -364,6 +378,23 @@ window.__ModuleLoader__.load({
       '.dshdt-check svg{width:13px;height:13px}',
       '.dshdt-checked .dshdt-check{color:var(--dsw-alias-button-primary-fill,#4d6bfe)}',
       '.dshdt-checked{outline:2px solid var(--dsw-alias-button-primary-fill,#4d6bfe);outline-offset:-2px;border-radius:14px}',
+      // 统计页：每个步骤行首列里的单步删除 / 多选勾选 / 已删除徽标。按钮尺寸
+      // 跟随统计表的紧凑行高（30px），不引入第二套列，也不改动官方表格布局。
+      '.dshdt-stats-host{display:inline-flex;align-items:center;gap:2px;margin-left:4px;vertical-align:middle}',
+      '.dshdt-stats-row-action{width:22px;height:22px;padding:3px;display:inline-flex;align-items:center;justify-content:center;border:none;border-radius:6px;background:transparent;color:var(--dsw-alias-label-tertiary,#8a8f98);cursor:pointer;transition:background-color .12s,color .12s}',
+      '.dshdt-stats-delete:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12));color:var(--dsw-alias-state-error-primary,#d54941)}',
+      '.dshdt-stats-row-action:focus-visible{outline:2px solid var(--dsw-alias-button-primary-fill,#4d6bfe);outline-offset:1px}',
+      '.dshdt-stats-row-action:disabled{cursor:default;opacity:.4}',
+      '.dshdt-stats-row-action svg{width:14px;height:14px}',
+      '.dshdt-stats-check{display:none;width:18px;height:18px;padding:0;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.35));border-radius:5px;background:var(--dsw-alias-bg-elevated,#fff);color:var(--dsw-alias-label-tertiary,#8a8f98)}',
+      '.dshdt-stats-check svg{width:12px;height:12px}',
+      '.dshdt-stats-check[aria-pressed="true"]{color:var(--dsw-alias-button-primary-fill,#4d6bfe);border-color:var(--dsw-alias-button-primary-fill,#4d6bfe);background:var(--dsw-alias-button-primary-ghost-fill,rgba(77,107,254,.08))}',
+      '.dshdt-stats-host[data-dshdt-stats-select="1"] .dshdt-stats-check{display:inline-flex}',
+      '.dshdt-stats-badge{display:none;margin-left:2px;padding:0 5px;border-radius:4px;font-size:11px;line-height:17px;white-space:nowrap;color:var(--dsw-alias-label-tertiary,#8a8f98);background:var(--dsw-alias-bg-subtle,rgba(127,127,127,.12))}',
+      '[data-dshdt-stats-state="deleted"] .dshdt-stats-badge{display:inline-block}',
+      '[data-dshdt-stats-state="deleted"] .dshdt-stats-row-action{display:none!important}',
+      '[data-dshdt-stats-state="deleted"]{opacity:.58}',
+      '.dshdt-stats-checked{outline:2px solid var(--dsw-alias-button-primary-fill,#4d6bfe);outline-offset:-2px}',
       '.dshdt-action-host[data-dshdt-badge-only="1"] .dshdt-action,.dshdt-action-host[data-dshdt-badge-only="1"] .dshdt-turn{display:none!important}',
       '.dshdt-action-host[data-dshdt-badge-only="1"]{pointer-events:none}',
       '.dshdt-action-host[data-dshdt-badge-only="1"]>.dshdt-check{pointer-events:auto}',
@@ -498,6 +529,62 @@ window.__ModuleLoader__.load({
       })
     }
 
+    // --- statistics step ledger ------------------------------------------------
+    //
+    // 统计页的行不是转录行：它按 (turn, step) 命名一步，既没有 seq 也没有
+    // `data-chat-flow-key`。宿主 `/state` 的 `stepStates` 是这份视图的广告：
+    //   * deletable —— 这一步还有存活表面节点，可以按 `{mode:'step', turn, step}`
+    //     删除；`seqs` 是它的存活成员，删除响应会用这些 seq 告诉我们哪一行
+    //     变成了已删除；
+    //   * deleted   —— 这一步已经被本插件遮蔽，只在统计表里保留历史用量并标
+    //     「已删除」，不再提供入口。
+    // 官方压缩掉的步骤既不在表面上、也不在本插件台账里，因此不在列表里。
+
+    function stepStateKey(turn, step) {
+      return String(turn) + ':' + String(step)
+    }
+
+    function parseStepStates(items) {
+      const out = new Map()
+      for (const item of Array.isArray(items) ? items : []) {
+        if (!item || typeof item.turn !== 'number' || typeof item.step !== 'number') continue
+        if (item.state !== 'deletable' && item.state !== 'deleted') continue
+        const seqs = []
+        for (const seq of Array.isArray(item.seqs) ? item.seqs : []) {
+          if (typeof seq === 'number' && !seqs.includes(seq)) seqs.push(seq)
+        }
+        out.set(stepStateKey(item.turn, item.step), { state: item.state, seqs })
+      }
+      return out
+    }
+
+    /**
+     * 把一次删除响应里被遮蔽的 seq 折回 stats 台账：任何 deletable 步骤只要
+     * 有成员出现在 `hiddenItems` 里，就立即标成 deleted。于是从统计页删、从
+     * 对话页删、或者批量删，统计表的行状态都在同一帧内更新，不必等下一次
+     * `/state` 拉取。
+     *
+     * @param {Map<string, {state: string, seqs: number[]}>} stepStates - 当前台账。
+     * @param {Array<{seq: number}>} hiddenItems - 删除响应里的 hidden 列表。
+     * @returns {Map} 新的台账（没有变化时返回原引用）。
+     */
+    function markDeletedSteps(stepStates, hiddenItems) {
+      if (!(stepStates instanceof Map) || stepStates.size === 0) return stepStates
+      const hiddenSeqs = new Set()
+      for (const item of Array.isArray(hiddenItems) ? hiddenItems : []) {
+        if (item && typeof item.seq === 'number') hiddenSeqs.add(item.seq)
+      }
+      if (hiddenSeqs.size === 0) return stepStates
+      let next = null
+      for (const [key, entry] of stepStates) {
+        if (!entry || entry.state === 'deleted' || !Array.isArray(entry.seqs)) continue
+        if (!entry.seqs.some((seq) => hiddenSeqs.has(seq))) continue
+        if (next === null) next = new Map(stepStates)
+        next.set(key, { state: 'deleted', seqs: entry.seqs })
+      }
+      return next === null ? stepStates : next
+    }
+
     // --- controller -----------------------------------------------------------
 
     class DeletionController {
@@ -515,6 +602,8 @@ window.__ModuleLoader__.load({
           // guessed): the entry appears only on those rows.
           turnSeqs: new Set(),
           replyTurns: new Set(),
+          // (turn, step) -> { state: 'deletable' | 'deleted', seqs }，来自 /state。
+          stepStates: new Map(),
           edits: new Map(),
           markerTurns: new Set(),
           surfaceReady: false,
@@ -601,6 +690,7 @@ window.__ModuleLoader__.load({
             for (const seq of Array.isArray(data.turnSeqs) ? data.turnSeqs : []) turnSeqs.add(seq)
             const replyTurns = new Set()
             for (const turn of Array.isArray(data.replyTurns) ? data.replyTurns : []) replyTurns.add(turn)
+            const stepStates = parseStepStates(data.stepStates)
             const edits = new Map()
             for (const pair of Array.isArray(data.edits) ? data.edits : []) {
               if (Array.isArray(pair) && typeof pair[0] === 'number' && typeof pair[1] === 'number') edits.set(pair[0], pair[1])
@@ -618,7 +708,7 @@ window.__ModuleLoader__.load({
               }
             }
             const surfaceThrough = typeof data.lastSeq === 'number' ? data.lastSeq : -1
-            this.publish({ hidden, hiddenVia, surface, turnSeqs, replyTurns, edits, markerTurns, ids, busy: data.busy === true, surfaceReady: true, surfaceThrough, loaded: true, loadError: false })
+            this.publish({ hidden, hiddenVia, surface, turnSeqs, replyTurns, stepStates, edits, markerTurns, ids, busy: data.busy === true, surfaceReady: true, surfaceThrough, loaded: true, loadError: false })
           })
           .catch(() => {
             this.publish({ loadError: true })
@@ -664,7 +754,13 @@ window.__ModuleLoader__.load({
         const selected = new Map(this.view.selected)
         if (selected.has(key)) selected.delete(key)
         else selected.set(key, target)
-        this.publish({ selected })
+        // No selection left means the batch bar has nothing to act on: leave
+        // the mode so the bar disappears, while the row checkboxes stay put.
+        if (selected.size === 0 && this.view.selecting === true) {
+          this.publish({ selected, selecting: false, dialog: null, failure: null, foreignCount: 0 })
+        } else {
+          this.publish({ selected })
+        }
       }
 
       // The batch entry: with "ask" on it opens the confirmation dialog, with it
@@ -704,6 +800,7 @@ window.__ModuleLoader__.load({
             const out = { mode: target.mode }
             if (typeof target.seq === 'number') out.seq = target.seq
             if (typeof target.turn === 'number') out.turn = target.turn
+            if (typeof target.step === 'number') out.step = target.step
             if (typeof target.messageId === 'string') out.messageId = target.messageId
             return out
           })
@@ -728,10 +825,11 @@ window.__ModuleLoader__.load({
           }
           const hiddenVia = new Map(this.view.hiddenVia)
           for (const [via, seq] of hiddenViaOf(data.hidden)) hiddenVia.set(via, seq)
+          const stepStates = markDeletedSteps(this.view.stepStates, data.hidden)
           this.animateOnce = true
           // Leaving the mode after a landed batch keeps the next click an
           // ordinary delete: the marks are gone, so staying would only widen it.
-          this.publish({ pending: false, selecting: false, dialog: null, hidden, hiddenVia, selected: new Map(), loaded: true, loadError: false })
+          this.publish({ pending: false, selecting: false, dialog: null, hidden, hiddenVia, stepStates, selected: new Map(), loaded: true, loadError: false })
           return { failure: null }
         } catch {
           this.publish({ pending: false, failure: 'generic' })
@@ -809,8 +907,9 @@ window.__ModuleLoader__.load({
           }
           const hiddenVia = new Map(this.view.hiddenVia)
           for (const [via, seq] of hiddenViaOf(data.hidden)) hiddenVia.set(via, seq)
+          const stepStates = markDeletedSteps(this.view.stepStates, data.hidden)
           this.animateOnce = true
-          this.publish({ pending: false, dialog: null, hidden, hiddenVia, loaded: true, loadError: false })
+          this.publish({ pending: false, dialog: null, hidden, hiddenVia, stepStates, loaded: true, loadError: false })
           return { failure: null }
         } catch {
           this.publish({ pending: false, failure: 'generic' })
@@ -904,6 +1003,11 @@ window.__ModuleLoader__.load({
     function selectionKey(target) {
       if (!target || typeof target !== 'object') return ''
       if (typeof target.seq === 'number') return target.mode + ':' + String(target.seq)
+      // 统计页的步骤没有 seq：同一个 turn 里的不同 step 必须各有自己的键，
+      // 否则多选两步会互相覆盖成同一项。
+      if (typeof target.turn === 'number' && typeof target.step === 'number') {
+        return target.mode + ':t' + String(target.turn) + ':s' + String(target.step)
+      }
       if (typeof target.turn === 'number') return target.mode + ':t' + String(target.turn)
       if (typeof target.messageId === 'string') return target.mode + ':m' + target.messageId
       return ''
@@ -1093,6 +1197,8 @@ window.__ModuleLoader__.load({
     const THINK_MARK = 'data-dshdt-think-action'
     const HOST_CLASS = 'dshdt-action-host'
     const THINK_CLASS = 'dshdt-think-action'
+    const STATS_HOST_MARK = 'data-dshdt-stats-host'
+    const STATS_HOST_CLASS = 'dshdt-stats-host'
 
     let rowActions = new WeakMap()
     let thinkActions = new WeakMap()
@@ -1259,6 +1365,7 @@ window.__ModuleLoader__.load({
     function sweepInjectedNodes() {
       for (const host of document.querySelectorAll('[' + HOST_MARK + '="1"]')) host.remove()
       for (const host of document.querySelectorAll('.' + HOST_CLASS)) host.remove()
+      for (const host of document.querySelectorAll('[' + STATS_HOST_MARK + '="1"]')) host.remove()
       // A toggle parked on a row is not inside any host, so it is swept by name.
       for (const node of document.querySelectorAll('.dshdt-check')) node.remove()
       // These entries now point at detached nodes; the next injection re-adopts
@@ -1656,7 +1763,6 @@ window.__ModuleLoader__.load({
           const pendingUserish = flowKindName === null || flowKindName === '' || USERISH_FLOW_KINDS.has(flowKindName)
           if (pendingUserish) {
             debugSkip(key, row, 'queued')
-            injectQueueAction(row, key, controller)
             continue
           }
           debugSkip(key, row, 'no-node')
@@ -1680,9 +1786,10 @@ window.__ModuleLoader__.load({
         const hidden = orphaned || isRowHidden(view.hidden, view.hiddenVia, seqs)
         setRowHidden(row, hidden, animate)
         const target = hidden ? null : liveTarget(targetFor(node), view.edits)
-        // A row with no scope of its own (the answer text of a turn) still earns
-        // the badge when its turn's reply is deletable: ticking it deletes that
-        // answer and keeps the prompt, which is the only scope the row owns.
+        // 单步垃圾桶只在 step 目标行上可见（工具调用卡、尚无最终 messageId 的
+        // 助手步骤卡）。其余可多选的行（用户消息、注入上下文、回复/turn 尾部等）
+        // 只在标题栏多选模式下出现勾选框：用 badge-only 宿主承载，不显示任何
+        // 单个删除按钮。
         const turnNumber = turn === null || turn === '' ? null : Number(turn)
         const replyPick =
           !hidden && turnNumber !== null && Number.isFinite(turnNumber) && view.replyTurns.has(turnNumber)
@@ -1690,42 +1797,17 @@ window.__ModuleLoader__.load({
             : null
         const covered = target !== null || slotCoversRow(node) || replyPick !== null
         const deletable = !hidden && covered && rowDeletable(node, seqs, view)
-        // The turn-delete entry rides on the same gates as the delete entry: a
-        // row whose content already left the context offers neither.
-        const turnTarget =
-          deletable && turnTargetFor(node) !== null && view.turnSeqs.has(target.seq) ? liveTarget(turnTargetFor(node), view.edits) : null
-        const pickTarget = target !== null ? target : deletable ? replyPick : null
-        // Host 0.3.0+ 的 `conversation.chat.user-actions` 槽已经渲染了用户消息的
-        // 两个删除入口（见 UserAction）。DOM 注入的 host 这时只留多选框：target
-        // 传 null 走 badgeOnly 那条路（CSS 隐藏 .dshdt-action/.dshdt-turn，复选框
-        // 照常工作）。宿主不画这个槽的情形（data.messageId 缺）仍然走老路径。
-        const slotOwnsUser =
-          userActionsSlotActive === true &&
-          node.kind === 'user' &&
-          node.data !== null &&
-          typeof node.data === 'object' &&
-          node.data.messageId !== undefined
-        const domTarget = slotOwnsUser ? null : target
-        const domTurnTarget = slotOwnsUser ? null : turnTarget
-        if (deletable && pickTarget !== null) injectRowAction(row, node, domTarget, domTurnTarget, view, controller, t, pickTarget)
-        else {
+        const pick = target !== null ? target : deletable ? replyPick : null
+        if (deletable && pick !== null && target !== null && target.mode === 'step') {
+          injectRowAction(row, node, target, null, view, controller, t, target)
+        } else if (deletable && pick !== null) {
+          injectRowAction(row, node, null, null, view, controller, t, pick)
+        } else {
           removeRowAction(row)
-          debugSkip(key, row, hidden ? 'hidden' : target === null ? 'no-target' : !covered ? 'not-covered' : 'not-deletable')
+          debugSkip(key, row, hidden ? 'hidden' : pick === null ? 'no-target' : !covered ? 'not-covered' : 'not-deletable')
         }
-        // Same compare-before-write rule as `injectRowAction`: these two flags
-        // sit on the row rather than the host, and a pass that finds them
-        // already set must not touch the attribute. (Measured as the LAST
-        // remaining source of idle mutations: 130 rows x 1 write per pass.)
-        if (deletable && domTarget !== null && domTurnTarget !== null) {
-          if (row.dataset.dshdtTurn !== '1') row.dataset.dshdtTurn = '1'
-        } else if (row.dataset.dshdtTurn !== undefined) {
-          delete row.dataset.dshdtTurn
-        }
-        if (!hidden && covered && !rowDeletable(node, seqs, view)) {
-          if (row.dataset.dshdtNoTarget !== '1') row.dataset.dshdtNoTarget = '1'
-        } else if (row.dataset.dshdtNoTarget !== undefined) {
-          delete row.dataset.dshdtNoTarget
-        }
+        if (row.dataset.dshdtTurn !== undefined) delete row.dataset.dshdtTurn
+        if (row.dataset.dshdtNoTarget !== undefined) delete row.dataset.dshdtNoTarget
       }
       for (const think of document.querySelectorAll('[data-variant="think"]')) {
         const row = think.closest('[data-chat-flow-key]')
@@ -1736,7 +1818,7 @@ window.__ModuleLoader__.load({
         const beyondSnapshot = typeof seq === 'number' && view.surfaceReady && seq > view.surfaceThrough
         const allowed = seq !== undefined && !view.hidden.has(seq) && (!view.surfaceReady || view.surface.has(seq) || beyondSnapshot)
         if (!allowed) removeThinkAction(think)
-        else injectThinkAction(think, { mode: 'step', seq, label: 'step' }, controller, t)
+        else if (CHAT_STEP_CONTROLS_ENABLED) injectThinkAction(think, { mode: 'step', seq, label: 'step' }, controller, t)
       }
       // The state snapshot only covers events up to `surfaceThrough`; once the
       // transcript shows newer ones (a message just sent/streamed in this
@@ -1782,6 +1864,227 @@ window.__ModuleLoader__.load({
         host.appendChild(button)
         row.appendChild(host)
       }
+    }
+
+    // --- statistics tab: per-step actions -------------------------------------
+    //
+    // 官方统计页（@deepseek-ai/dsh-experimental-client-ui-stats，0.3.0-rc.3）的
+    // 步骤行没有 data-turn / data-step，只有 CSS Modules 类名（编译后形如
+    // `O9N_wq_stepRow`）。这里不读 React fiber，只识别表格自己的行结构：
+    //   * 轮次行 = `tr[data-turn]`，给出本轮轮号；
+    //   * 步骤行 = 同一张表里紧随某个轮次行的 `tr`，类名词元带 `stepRow`，
+    //     首列文本是本地化的「第 N 步 / Step N / ...」（8 种 shipped 语言都认，
+    //     类名万一被完全哈希掉时仍可靠）；
+    //   * 首列的 `<td>` 是我们的落点：插入删除按钮、勾选框与已删除徽标。
+    // 按钮/勾选框都停在 `td` 内部且拦截 click，不会触发官方整行的展开详情。
+
+    const STEP_LABEL_PATTERNS = [
+      /第\s*(\d+)\s*步/,
+      /Step\s+(\d+)/i,
+      /ステップ\s*(\d+)/,
+      /Paso\s+(\d+)/i,
+      /Étape\s+(\d+)/i,
+      /Etapa\s+(\d+)/i,
+      /Шаг\s+(\d+)/i,
+      /Schritt\s+(\d+)/i,
+    ]
+
+    /** Write an attribute only when its value really changes (no idle mutations). */
+    function setAttrIfChanged(node, name, value) {
+      if (value === null || value === undefined) {
+        if (node.hasAttribute(name)) node.removeAttribute(name)
+        return
+      }
+      if (node.getAttribute(name) !== value) node.setAttribute(name, value)
+    }
+
+    function statsStepLabel(row) {
+      const cell = row.querySelector('td')
+      if (cell === null) return null
+      const text = String(cell.textContent || '')
+      for (const pattern of STEP_LABEL_PATTERNS) {
+        const match = pattern.exec(text)
+        if (match !== null) return Number(match[1])
+      }
+      return null
+    }
+
+    /**
+     * 把一行认成统计页的步骤行；不是步骤行时返回 null。
+     * @param row - 统计表的 `<tr>`。
+     * @returns 步骤号，或 null。
+     */
+    function statsStepNumberOf(row) {
+      if (row === null || row === undefined || row.nodeType !== 1 || row.tagName !== 'TR') return null
+      if (typeof row.hasAttribute === 'function' && row.hasAttribute('data-turn')) return null
+      const tokens = String(row.className || '').trim().split(/\s+/).filter(Boolean)
+      const stepClass = tokens.some((token) => token.includes('stepRow'))
+      if (stepClass) {
+        const label = statsStepLabel(row)
+        if (label !== null && Number.isSafeInteger(label)) return label
+        // 新语言或未知文案：步骤行首列最先出现的数字就是步骤号（首列只有
+        // 「第 N 步」及其修饰词，没有时钟——时钟在第二列）。
+        const cell = row.querySelector('td')
+        const match = cell === null ? null : /(\d+)/.exec(String(cell.textContent || ''))
+        return match === null ? null : Number(match[1])
+      }
+      if (tokens.some((token) => token.endsWith('eventRow') || token.endsWith('compactionRow'))) return null
+      const cells = row.querySelectorAll('td')
+      if (cells.length < 4) return null
+      return statsStepLabel(row)
+    }
+
+    /**
+     * Every rendered statistics step row with its (turn, step) identity.
+     * @returns {Array<{row: Element, turn: number, step: number}>}
+     */
+    function statsStepRows() {
+      const tables = new Set()
+      for (const row of document.querySelectorAll('tr[data-turn]')) {
+        const table = typeof row.closest === 'function' ? row.closest('table') : row.parentElement
+        if (table !== null && table !== undefined) tables.add(table)
+      }
+      const out = []
+      for (const table of tables) {
+        let currentTurn = null
+        for (const row of table.querySelectorAll('tr')) {
+          if (typeof row.hasAttribute === 'function' && row.hasAttribute('data-turn')) {
+            const turn = Number(row.getAttribute('data-turn'))
+            currentTurn = Number.isSafeInteger(turn) ? turn : null
+            continue
+          }
+          if (currentTurn === null) continue
+          const step = statsStepNumberOf(row)
+          if (step !== null && Number.isSafeInteger(step)) out.push({ row, turn: currentTurn, step })
+        }
+      }
+      return out
+    }
+
+    /**
+     * Build or adopt the stats host inside a row's first cell.
+     * @param row - statistics step row.
+     * @returns the host and its three children.
+     */
+    function ensureStatsHost(row) {
+      let host = row.querySelector('[' + STATS_HOST_MARK + '="1"]')
+      if (host === null) {
+        host = document.createElement('span')
+        host.className = STATS_HOST_CLASS
+        host.setAttribute(STATS_HOST_MARK, '1')
+        // Native stopPropagation before React's delegated listener: clicking a
+        // control must not also open the official step detail row.
+        host.onclick = (event) => {
+          if (event && typeof event.stopPropagation === 'function') event.stopPropagation()
+        }
+        const del = document.createElement('button')
+        del.type = 'button'
+        del.className = 'dshdt-stats-row-action dshdt-stats-delete'
+        del.innerHTML = ICON_MARKUP
+        host.appendChild(del)
+        const check = document.createElement('button')
+        check.type = 'button'
+        check.className = 'dshdt-stats-row-action dshdt-stats-check'
+        check.innerHTML = CHECK_ICON_MARKUP
+        host.appendChild(check)
+        const badge = document.createElement('span')
+        badge.className = 'dshdt-stats-badge'
+        host.appendChild(badge)
+      }
+      const cell = row.querySelector('td')
+      if (cell !== null && host.parentElement !== cell) cell.appendChild(host)
+      return {
+        host,
+        del: host.querySelector('.dshdt-stats-delete'),
+        check: host.querySelector('.dshdt-stats-check'),
+        badge: host.querySelector('.dshdt-stats-badge'),
+      }
+    }
+
+    function removeStatsHost(row) {
+      const host = row.querySelector('[' + STATS_HOST_MARK + '="1"]')
+      if (host !== null) host.remove()
+      setAttrIfChanged(row, 'data-dshdt-stats-key', null)
+      setAttrIfChanged(row, 'data-dshdt-stats-state', null)
+    }
+
+    /**
+     * Apply the stats ledger to the official Statistics table. Runs on the same
+     * scheduler pass as the transcript so the two views never disagree.
+     * @param view - controller snapshot.
+     * @param controller - per-session deletion controller.
+     * @param t - locale translate.
+     */
+    function applyStatsDom(view, controller, t) {
+      const pairs = statsStepRows()
+      if (pairs.length === 0) return false
+      const stepStates = view.stepStates instanceof Map ? view.stepStates : new Map()
+      for (const { row, turn, step } of pairs) {
+        const key = stepStateKey(turn, step)
+        const entry = stepStates.get(key)
+        if (!entry) {
+          removeStatsHost(row)
+          continue
+        }
+        const deleted = entry.state === 'deleted'
+        setAttrIfChanged(row, 'data-dshdt-stats-key', key)
+        setAttrIfChanged(row, 'data-dshdt-stats-state', deleted ? 'deleted' : 'deletable')
+        const { host, del, check, badge } = ensureStatsHost(row)
+        if (deleted) {
+          setAttrIfChanged(host, 'data-dshdt-stats-select', null)
+          if (host.classList.contains('dshdt-stats-checked')) host.classList.remove('dshdt-stats-checked')
+          setAttrIfChanged(del, 'hidden', '')
+          setAttrIfChanged(check, 'hidden', '')
+          if (del.disabled !== true) del.disabled = true
+          if (check.disabled !== true) check.disabled = true
+          del.onclick = null
+          check.onclick = null
+          const label = t('stats.deleted')
+          if (badge.textContent !== label) badge.textContent = label
+          continue
+        }
+        setAttrIfChanged(del, 'hidden', null)
+        setAttrIfChanged(check, 'hidden', null)
+        if (badge.textContent !== '') badge.textContent = ''
+        // Checkboxes are always available on deletable steps: there is no
+        // separate mode toggle anywhere, least of all on the conversation tab.
+        setAttrIfChanged(host, 'data-dshdt-stats-select', '1')
+        const target = { mode: 'step', turn, step, label: 'step' }
+        const selectKey = selectionKey(target)
+        const selected = view.selected instanceof Map && view.selected.has(selectKey)
+        if (selected) {
+          if (!host.classList.contains('dshdt-stats-checked')) host.classList.add('dshdt-stats-checked')
+        } else if (host.classList.contains('dshdt-stats-checked')) {
+          host.classList.remove('dshdt-stats-checked')
+        }
+        const delLabel = t('action.tooltip.step')
+        if (del.getAttribute('aria-label') !== delLabel) {
+          del.setAttribute('aria-label', delLabel)
+          del.setAttribute('title', delLabel)
+        }
+        const checkLabel = selected ? t('action.tooltip.selected') : t('action.tooltip.select')
+        if (check.getAttribute('aria-label') !== checkLabel) {
+          check.setAttribute('aria-label', checkLabel)
+          check.setAttribute('title', checkLabel)
+        }
+        const pressed = selected ? 'true' : 'false'
+        if (check.getAttribute('aria-pressed') !== pressed) check.setAttribute('aria-pressed', pressed)
+        const pending = view.pending === true
+        if (del.disabled !== pending) del.disabled = pending
+        if (check.disabled !== pending) check.disabled = pending
+        del.onclick = (event) => {
+          if (event && typeof event.preventDefault === 'function') event.preventDefault()
+          if (event && typeof event.stopPropagation === 'function') event.stopPropagation()
+          controller.trigger(target)
+        }
+        check.onclick = (event) => {
+          if (event && typeof event.preventDefault === 'function') event.preventDefault()
+          if (event && typeof event.stopPropagation === 'function') event.stopPropagation()
+          if (!controller.view.selecting) controller.setSelecting(true)
+          controller.toggleSelected(selectKey, target)
+        }
+      }
+      return true
     }
 
     /** The turn a rail mark addresses: its label carries the real turn number. */
@@ -1873,8 +2176,11 @@ window.__ModuleLoader__.load({
     // about the seqs it just appended).
 
     /**
-     * One frame-coalesced pass queue per controller (one per open session, so a
-     * second mounted transcript cannot overwrite the first one's gate).
+     * One frame-coalesced pass queue per controller (one per open session). A
+     * pass decorates the statistics table when present, refreshes the
+     * conversation tab's step-only entries / badge-only multi-select hosts /
+     * deletion hiding, and reads the mutation counter so changes on either tab
+     * schedule work without a streaming-rate cost.
      */
     class PassScheduler {
       constructor() {
@@ -1896,7 +2202,6 @@ window.__ModuleLoader__.load({
         this.domVersion = 0
         this.lastDomVersion = -1
         this.lastView = null
-        this.lastHash = -1
       }
 
       /** Hand the scheduler the inputs the next frame should read. */
@@ -1943,18 +2248,18 @@ window.__ModuleLoader__.load({
 
       run() {
         const { snapshot, view, controller, t } = this.refs
-        if (snapshot === undefined || view === undefined || controller === undefined) return
-        if (!snapshot || typeof snapshot.nodes?.get !== 'function') return
-        const { hash, maxSeq } = passInputs(snapshot)
-        // Outside the gate on purpose: this is one throttled fetch, and skipping
-        // it would freeze the ledger exactly while the transcript is growing.
-        if (view.surfaceReady === true && maxSeq > view.surfaceThrough) controller.requestRefresh()
-        if (!this.forced && hash === this.lastHash && view === this.lastView && this.domVersion === this.lastDomVersion) return
+        if (view === undefined || controller === undefined || typeof t !== 'function') return
+        if (!this.forced && view === this.lastView && this.domVersion === this.lastDomVersion) return
         this.forced = false
-        this.lastHash = hash
         this.lastView = view
         this.lastDomVersion = this.domVersion
-        applyDom(snapshot, view, controller, t)
+        // The Chat snapshot drives the step-only entries and the badge-only
+        // multi-select targets; it also hides content this plugin already deleted.
+        if (snapshot && typeof snapshot.nodes?.get === 'function') applyDom(snapshot, view, controller, t)
+        // Multi-select is session-global again (the Session-header toggle opens
+        // it on either tab), so the stats pass shares the same selection and
+        // leaving the Statistics tab must not drop marks made in that mode.
+        applyStatsDom(view, controller, t)
       }
 
       /**
@@ -2253,22 +2558,14 @@ window.__ModuleLoader__.load({
     function AskBeforeDeleteOption({ view, t }) {
       const tr = typeof t === 'function' ? t : (key) => key
       const [ask, setAsk] = react.useState(getPrefs().ask)
-      const [anchors, setAnchors] = react.useState(getPrefs().actionAnchors)
       react.useEffect(
         () =>
           subscribePrefs(() => {
             setAsk(getPrefs().ask)
-            setAnchors(getPrefs().actionAnchors)
           }),
         [],
       )
       if (view === 'summary') return tr(ask ? 'config.summary.ask' : 'config.summary.auto')
-      const draft = anchors.join('\n')
-      // The textarea is a controlled draft, not the stored value: a half-typed
-      // selector must not be committed on every keystroke (a `[` on its own is
-      // not a selector yet, and writing it to storage would blank the button's
-      // landing spot until the line is finished).
-      const commit = (value) => setActionAnchors(String(value).split('\n'))
       return jsxs('div', {
         className: 'dshdt-config',
         children: [
@@ -2278,31 +2575,13 @@ window.__ModuleLoader__.load({
             onChange: (checked) => setAskBeforeDelete(checked),
           }),
           jsx('p', { className: 'dshdt-config-hint', children: tr(ask ? 'config.hint.ask' : 'config.hint.auto') }),
-          jsx('p', { className: 'dshdt-config-label', children: tr('config.anchors') }),
-          jsx('textarea', {
-            className: 'dshdt-config-area',
-            rows: 3,
-            spellcheck: false,
-            value: draft,
-            'aria-label': tr('config.anchors'),
-            onBlur: (event) => commit(event.target.value),
-            onInput: (event) => commit(event.target.value),
-          }),
-          jsx('p', { className: 'dshdt-config-hint', children: tr('config.anchors.hint') }),
-          jsx(primitives.Button, {
-            variant: 'text',
-            size: 'sm',
-            onClick: () => {
-              setActionAnchors(DEFAULT_ACTION_ANCHORS)
-              setAnchors(getPrefs().actionAnchors)
-            },
-            children: tr('config.anchors.reset'),
-          }),
         ],
       })
     }
 
     function OverlayEntry({ useChat, useDeletion, controller, t }) {
+      // Read-only: the Chat snapshot lets the pass hide rows whose content was
+      // already deleted from the Statistics tab. It never renders chat controls.
       const snapshot = typeof useChat === 'function' ? useChat((state) => state) : undefined
       const view = useDeletion((state) => state)
 
@@ -2310,28 +2589,20 @@ window.__ModuleLoader__.load({
         controller.load()
       }, [controller])
 
-      // Feed the scheduler; never run a pass here. A streaming reply replaces
-      // `snapshot` every few frames, so running from this effect made the cost
-      // proportional to the output rate. The scheduler reads the newest inputs
-      // on the next frame and skips the pass when they say nothing changed.
+      // The overlay is the one React seat this plugin needs: the confirmation
+      // dialog and the batch bar live in the composer's floating layer. It
+      // renders nothing until a statistics step asks for it, so the
+      // conversation tab keeps the host's original look.
       const scheduler = schedulerFor(controller)
       react.useEffect(() => {
         scheduler.setInputs(snapshot, view, controller, t)
       }, [scheduler, snapshot, view, controller, t])
 
-      // One observer per session, not one per publish. The callback reads the
-      // scheduler's current inputs, so re-creating it on every new snapshot was
-      // pure churn (and the teardown could drop a frame's worth of records).
-      //
-      // `applyDom` writes into the subtree this observer watches, so a pass that
-      // moves an injected host is delivered straight back here. Reacting to that
-      // batch would schedule the next pass for a change this plugin itself just
-      // made - the loop measured in 0.3.0. Only a batch naming a node the host
-      // drew is worth another pass, and only when that node is an element: a
-      // text-only batch is streamed markdown being rewritten, not news.
-      const watching = snapshot !== undefined
+      // One observer per session. `applyStatsDom` writes its own hosts under the
+      // table; `isOwnMutationBatch` filters those records out so a pass never
+      // feeds itself. A host node added by React (opening the Statistics tab,
+      // expanding a turn) is news and schedules exactly one coalesced pass.
       react.useEffect(() => {
-        if (!watching) return undefined
         const observer = new MutationObserver((records) => {
           if (isOwnMutationBatch(records)) return
           if (!mutationWakesPass(records)) return
@@ -2362,7 +2633,7 @@ window.__ModuleLoader__.load({
           scheduler.clear()
           if (tick !== null && typeof window.clearTimeout === 'function') window.clearTimeout(tick)
         }
-      }, [controller, watching])
+      }, [controller])
 
       return jsxs(Fragment, {
         // The slot root carries this plugin's namespace as well (I3). It is
@@ -2409,46 +2680,9 @@ window.__ModuleLoader__.load({
         'dsh-delete-turn: injected nodes',
       )
 
-      ctx.slots.inject('conversation.chat.assistant-actions', () =>
-        ctx.slots.register(
-          {
-            name: 'conversation.chat.assistant-actions',
-            id: 'delete-turn',
-            order: 40,
-            locale: NS,
-            inject: (sessionId) => ({ hooks: { deletion: controllerFor(sessionId) }, controller: controllerFor(sessionId) }),
-          },
-          AssistantAction,
-        ),
-      )
-
-      // 宿主 0.3.0 起提供「用户消息操作槽」：`conversation.chat.user-actions`
-      // （list，scope session，ownerProps `{ messageId }`）。它渲染在宿主自己的
-      // 操作栏里（复制按钮后），用户消息的删除按钮因此不必再靠 DOM 注入去猜落点
-      // —— 这正是 issue #3（别的插件 shadow 了 user 行之后按钮跑偏）的根治。
-      //
-      // 槽不存在时（0.3.0 以前）`ctx.slots.inject` 的回调永远不执行，DOM 注入的
-      // 老落点原样保留，两个版本都成立。槽出现时置标志，让 applyDom 把用户行的
-      // DOM 按钮让出来（只留多选框），避免同一条消息出现两个删除按钮。
-      ctx.slots.inject('conversation.chat.user-actions', () => {
-        userActionsSlotActive = true
-        const dispose = ctx.slots.register(
-          {
-            name: 'conversation.chat.user-actions',
-            id: 'delete-turn',
-            order: 40,
-            locale: NS,
-            inject: (sessionId) => ({ hooks: { deletion: controllerFor(sessionId) }, controller: controllerFor(sessionId) }),
-          },
-          UserAction,
-        )
-        return () => {
-          userActionsSlotActive = false
-          dispose()
-        }
-      })
-
-      // The always-visible door into multi-select, beside the Session utilities.
+      // 标题栏多选入口恢复：点击后在所有可多选的行上给出勾选框，底部浮条由
+      // OverlayEntry 渲染。聊天操作槽（assistant-actions / user-actions）仍不注册：
+      // 对话页只有「删除这一步」是可见的单删入口，其余行只参与多选。
       ctx.slots.inject('conversation.session.header.utilities', () =>
         ctx.slots.register(
           {
@@ -2462,7 +2696,7 @@ window.__ModuleLoader__.load({
         ),
       )
 
-
+      // The floating layer hosts the confirmation dialog and the batch bar only.
       ctx.slots.inject('conversation.input.overlay', () =>
         ctx.slots.register(
           {
