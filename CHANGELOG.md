@@ -4,6 +4,59 @@
 
 ## 中文
 
+**0.5.1** —— 对话页恢复原有「删除这一步」单步删除入口与 Session 标题栏多选入口。
+
+- 恢复 `applyDom` 的 step 单删注入：`tool-call`、尚无最终 `messageId` 的
+  `assistant-step` 行以及思考卡（`[data-variant="think"]`）重新出现「删除这一步」
+  垃圾桶，仍指向 `{ mode:'step', seq }`，沿用确认弹窗与既有步级删除路由；已删除/
+  隐藏的步骤行不注入任何入口。
+- 恢复 `conversation.session.header.utilities` 的 `SelectToggle`：点击标题栏多选
+  开关后，用户消息、注入上下文、步骤、回复/尾部等可多选行出现勾选框，底部浮条
+  「已选 N 项 / 取消 / 删除选中」可一次批量删除混合目标（`message` / `step` /
+  `reply`）。非 step 行使用 badge-only 宿主，只在多选模式显示勾选框，不显示单删
+  按钮。
+- 多选状态改为 session 级：统计页勾选与标题栏模式共用同一选择集合，切换标签页
+  保留；取消、再次点击标题栏开关或批量完成后清空并收起浮条。
+- 仍不注册 `conversation.chat.assistant-actions`、`conversation.chat.user-actions`；
+  用户消息/整轮/回复的单个删除按钮与队列撤回入口保持下线。
+- 测试：客户端 16 例（含标题栏多选入口与消息/步骤/回复混合批量删除），全库
+  **82 例通过**。
+
+**0.5.0** —— 按步骤删除整体搬到官方「统计」页；对话页还原为 Harness 原本的样子。
+
+- **统计页每步单删**：官方统计表每个可删除步骤行首列出现垃圾桶按钮。确认后经
+  `POST /dsh-delete-turn/delete { mode:'step', turn, step }` 删除；
+  `resolveTargetSeq` 新增 `mode='step'` 的 `(turn, step)` 解析（取该步表面上最后
+  一个 `assistant/message` 或 `tool/result`），`planRange` 原有 step 分支继续把
+  同一步的助手消息与全部工具结果合成一个连续 replace 窗口。
+- **统计页多选批量删**：每个可删除步骤行首列同时有一个勾选框，**没有独立的多选
+  模式**：勾第一项就出现底部浮条「已选 N 项 / 取消 / 删除选中」；全部取消或切离
+  统计页自动退出并清空选择。批量目标保留 `turn` 与 `step`；`planBatch` 去重键
+  补上 `step`（否则同回合两步会被当成重复项），相邻窗口照旧融合为一条替换。
+- **`/state.stepStates`**：新增 `stepStatesOf(events, surfaceNodes, hidden)`，下发
+  `[{ turn, step, state:'deletable'|'deleted', seqs }]`。`seqs` 是该步当前存活
+  （或已遮蔽）的 `assistant/message` + `tool/result` seq；删除响应里的 `hidden`
+  直接折回台账，所以统计行的「已删除」徽标即时更新，刷新/重启后由日志重建。
+- **对话页零注入**：不再注册 `conversation.chat.assistant-actions`、
+  `conversation.chat.user-actions`、`conversation.session.header.utilities`；
+  不再对对话转录写按钮/勾选框/多选/行标记。原有的消息、整轮、回复删除入口以及
+  「按钮落点选择器」设置随之下线（宿主旧 API 模式保留以兼容日志与内部调用）。
+- **保留只读隐藏**：`applyDom` 仍以 `CHAT_CONTROLS_ENABLED=false` 运行可见性
+  pass：已被本插件删掉的转录行折叠退场，但不产生任何可见控件；插件卸载时清扫
+  旧版本遗留的 `dshdt-*` 节点。
+- **提升官方统计页 DOM 适配**：轮次行 `tr[data-turn]` + 步骤行 `stepRow` 类词元
+  + 8 种 shipped 语言本地化步骤标签；识别失败/不在 `stepStates` 的行不注入。
+  所有写入先比较再写（空闲 pass 0 次属性写入）；宿主在 React 重绘后下一次 pass
+  补回首列中的宿主节点；离开统计页清空选择、卸载浮条。官方统计数字不重算，
+  已删除行保留并加徽标（历史用量）。
+- **测试**：旧的 71 例对话页 UI 测试随被移除的行为一起改写；现共 **80 例全绿**
+  （逻辑 28、宿主 28、真实校验器 4、时序 6、客户端 14）。真实浏览器端到端验证：
+  统计页 7 步中单删第 1 步（replace 18..25），勾选第 2/3 步后融合为一次批量
+  删除（replace 28..40）；刷新后三行仍为「已删除」；对话页 0 个 `dshdt-*` 控件，
+  9 个已删除步骤的转录节点被隐藏。
+- **兼容性**：`engines.dsh` 声明为 `>=0.3.0`（兼容 DSH 0.3.0 及以上；需要官方统计页）。安装/更新
+  后仍需完全重启 DSH。
+
 **0.4.5** —— 用户消息的删除入口改走宿主 0.3.0 的官方槽 `conversation.chat.user-actions`（issue #3）。
 
 - 0.3.0-rc.1 起，宿主给「开启一轮的用户消息」提供了
@@ -299,6 +352,25 @@
 - **修复：兄弟插件隐藏的行，本插件不再替它显示出来**。旧的「恢复可见」分支无条件把 `row.style.display` 清成 `''`——那一行若正被 **dsh-edit-turn**（`data-dshet-hidden`）或 **dsh-rerun-turn**（`data-dsrr-hidden`）按归属属性隐藏着，本插件一恢复就把别人的隐藏一并抹掉（行「复活」）。现在按契约 §4 在本地拷入 `foreignHideOn(row,'dshdt')`：交还自己那份归属属性与折叠样式之前先确认没有别的归属属性，有则**保持 `display:none`**，等对方自己解除；轮次导航标记同理，别人声明隐藏的回合不再留下跳转点。新增 `test/client.test.js`（用 DOM stub 加载真实 client bundle，8 例）。
 
 ## English
+
+**0.5.1** — restores the conversation tab's original single-step “Delete this step” entry and the Session-header multi-select toggle.
+
+- Restores the step-delete branch of `applyDom`: `tool-call` rows, pending `assistant-step` rows without a final `messageId`, and reasoning cards (`[data-variant="think"]`) again show the “Delete this step” trash action targeting `{ mode:'step', seq }`, reusing the confirmation dialog and the existing step-delete route. Hidden/already-deleted step rows get no entry.
+- Restores `SelectToggle` in `conversation.session.header.utilities`: turning the header multi-select toggle on reveals checkboxes on every multi-selectable row (user messages, injected context, steps, replies/turn tails); the floating bar (“Selected N / Cancel / Delete selected”) deletes a mixed `message` / `step` / `reply` batch in one request. Non-step rows use a badge-only host whose checkbox appears only in multi-select mode and never show a single-delete button.
+- Multi-select state is session-global again: Statistics ticks and the header mode share one selection set and survive tab switches; cancel, a second click on the header toggle, or a landed batch clears it and hides the bar.
+- `conversation.chat.assistant-actions` and `conversation.chat.user-actions` remain unregistered; single-row user-message/turn/reply buttons and the queue-recall entry stay removed.
+- Tests: 16 client cases (including the restored header multi-select entry and a mixed message/step/reply batch), **82 pass / 0 fail** overall.
+
+**0.5.0** — per-step deletion moves to the official Statistics tab; the conversation tab returns to vanilla Harness.
+
+- **Single-step delete on Statistics**: every deletable step row gets a trash button in its first cell. Confirming posts `{ mode:'step', turn, step }`; `resolveTargetSeq` now resolves `(turn, step)` for `mode='step'` (last live `assistant/message` or `tool/result` of that step), and the existing step branch of `planRange` gathers the step's assistant message plus all its tool results into one contiguous replace window.
+- **Multi-select on Statistics**: each deletable step row also carries a checkbox with **no separate selection mode** — the first tick opens the floating bar (“Selected N / Cancel / Delete selected”); unticking everything or leaving the tab clears it. Batch targets keep both `turn` and `step`; the `planBatch` dedupe key now includes `step` (without it two steps of one turn collapsed into one entry), and adjacent windows still fuse into a single replace.
+- **`/state.stepStates`**: new `stepStatesOf(events, surfaceNodes, hidden)` publishes `[{ turn, step, state:'deletable'|'deleted', seqs }]`. `seqs` names the step's live (or shadowed) `assistant/message` + `tool/result` seqs; `hidden` from a delete response folds straight back into the ledger, so the “Deleted” badge updates immediately and rebuilds from the log after reload/restart.
+- **Zero injection into the conversation tab**: `conversation.chat.assistant-actions`, `conversation.chat.user-actions` and `conversation.session.header.utilities` are no longer registered, and no transcript buttons/checkboxes/multi-select/row markers are written. The old per-message, whole-reply and whole-turn chat entries and the “action strip selectors” setting are retired (legacy host API modes remain for log compatibility and internal callers).
+- **Read-only hiding kept**: `applyDom` still runs its visibility pass with `CHAT_CONTROLS_ENABLED=false`: transcript rows already deleted by this plugin collapse away and no visible controls are produced; dispose sweeps legacy `dshdt-*` nodes left by previous builds.
+- **Official Statistics DOM adapter**: turn rows via `tr[data-turn]`, step rows via `stepRow` class tokens and localized step labels in all 8 shipped languages; rows that are unrecognised or absent from `stepStates` get nothing. Every write is compare-before-write (0 attribute writes on an idle pass); the host is restored into the first cell on the next pass after a React re-render; leaving the tab clears selection and unmounts the bar. Official statistics numbers are not recomputed — deleted rows stay with a badge as historical usage.
+- **Tests**: the old 71 conversation-tab UI tests were rewritten along with the removed behaviour; **80 pass / 0 fail** now (logic 28, host 28, real-validator contract 4, timing 6, client 14). Real-browser E2E on a session copy: single delete step 1 of 7 (`replace 18..25`), tick steps 2/3 and confirm one fused batch delete (`replace 28..40`); after reload all three rows still read “Deleted”; the conversation tab has zero `dshdt-*` controls and 9 transcript nodes for deleted steps are hidden.
+- **Compatibility**: `engines.dsh` now declares `>=0.3.0` (DSH 0.3.0 and later; the official Statistics tab is required). A full DSH restart is still required after install/update.
 
 **0.3.3** —— the scheduler's queue flag is a boolean, so a synchronous rAF cannot wedge it.
 

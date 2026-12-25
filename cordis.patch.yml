@@ -1,8 +1,11 @@
 # dsh-delete-turn bundle patch: inserts the plugin row into the profile roster.
 #
 # The node half serves the loopback-only /dsh-delete-turn/* routes; the browser
-# half (exports "./client") mounts the assistant-reply action, the DOM-enhanced
-# row actions, and the confirmation dialog.
+# half (exports "./client") decorates the official Statistics tab with per-step
+# delete/select controls plus the confirmation dialog and batch bar, restores the
+# conversation tab's original per-step delete action on reasoning/tool cards and
+# the Session-header multi-select toggle (badge-only checkboxes on other rows).
+# Chat action slots stay unregistered: no single-row message/turn/reply buttons.
 #
 # The entry name is the BARE package name on purpose: the client-module scanner
 # treats it as a package specifier and resolves `<name>/package.json`, so a

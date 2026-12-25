@@ -1,7 +1,7 @@
 {
   "name": "dsh-delete-turn",
-  "version": "0.4.5",
-  "description": "Per-message delete for DeepSeek Harness: remove a user message, one reply step, or a whole assistant reply from the derived model context through the official surface-replace contract, and hide it from the visible transcript without rewriting the append-only log.",
+  "version": "0.5.1",
+  "description": "Per-step delete for DeepSeek Harness on the official Statistics tab: remove one reply step together with its tool results from the derived model context through the official surface-replace contract, while leaving the conversation tab exactly as Harness drew it (deleted rows are only hidden after a delete).",
   "type": "module",
   "main": "src/index.js",
   "exports": {
@@ -56,7 +56,7 @@
       ]
     },
     "engines": {
-      "dsh": ">=0.1.7-rc.1"
+      "dsh": ">=0.3.0"
     }
   }
 }
