@@ -56,6 +56,10 @@
   9 个已删除步骤的转录节点被隐藏。
 - **兼容性**：`engines.dsh` 声明为 `>=0.3.0`（兼容 DSH 0.3.0 及以上；需要官方统计页）。安装/更新
   后仍需完全重启 DSH。
+- **许可**：上游 MIT（Copyright (c) 2026 DDDMUC）保留；自上游 v0.4.5
+  （`1822e41`）起的修改（Copyright (c) 2026 suishixingkong）追加 **MIT + No Capture
+  License（MITNC-1.1）**，新增 `LICENSE-MITNC-1.1` 与 `NOTICE`，见 README
+  「许可证与版权声明」。
 
 **0.4.5** —— 用户消息的删除入口改走宿主 0.3.0 的官方槽 `conversation.chat.user-actions`（issue #3）。
 
@@ -371,6 +375,7 @@
 - **Official Statistics DOM adapter**: turn rows via `tr[data-turn]`, step rows via `stepRow` class tokens and localized step labels in all 8 shipped languages; rows that are unrecognised or absent from `stepStates` get nothing. Every write is compare-before-write (0 attribute writes on an idle pass); the host is restored into the first cell on the next pass after a React re-render; leaving the tab clears selection and unmounts the bar. Official statistics numbers are not recomputed — deleted rows stay with a badge as historical usage.
 - **Tests**: the old 71 conversation-tab UI tests were rewritten along with the removed behaviour; **80 pass / 0 fail** now (logic 28, host 28, real-validator contract 4, timing 6, client 14). Real-browser E2E on a session copy: single delete step 1 of 7 (`replace 18..25`), tick steps 2/3 and confirm one fused batch delete (`replace 28..40`); after reload all three rows still read “Deleted”; the conversation tab has zero `dshdt-*` controls and 9 transcript nodes for deleted steps are hidden.
 - **Compatibility**: `engines.dsh` now declares `>=0.3.0` (DSH 0.3.0 and later; the official Statistics tab is required). A full DSH restart is still required after install/update.
+- **License**: the upstream MIT license (Copyright (c) 2026 DDDMUC) is retained; modifications made after upstream v0.4.5 (`1822e41`), Copyright (c) 2026 suishixingkong, are additionally licensed under the **MIT + No Capture License (MITNC-1.1)** — `LICENSE-MITNC-1.1` and `NOTICE` were added, see the README license section.
 
 **0.3.3** —— the scheduler's queue flag is a boolean, so a synchronous rAF cannot wedge it.
 

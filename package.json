@@ -14,7 +14,9 @@
     "cordis.patch.yml",
     "README.md",
     "CHANGELOG.md",
-    "LICENSE"
+    "LICENSE",
+    "LICENSE-MITNC-1.1",
+    "NOTICE"
   ],
   "keywords": [
     "deepseek-harness",
@@ -25,7 +27,7 @@
     "surface-replace",
     "context"
   ],
-  "license": "MIT",
+  "license": "MIT AND LicenseRef-MITNC-1.1",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/DDDMUC/dsh-delete-turn.git"

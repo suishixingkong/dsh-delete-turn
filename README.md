@@ -128,9 +128,10 @@ npm test
 - 会话格式 v3 / v4 均可读：隐藏台账同时识别 `{kind:'plugin', plugin:'dsh-delete-turn'}` 与 `{kind:'plugin:dsh-delete-turn'}`。
 - 不修改 DSH 官方源码，不写任何私有事件类型。
 
-### License
+### 许可证与版权声明
 
-MIT
+- **原始项目**：Copyright (c) 2026 DDDMUC，沿用 MIT License，见 [LICENSE](./LICENSE)。原始版权与许可声明保持不变。
+- **本仓库后续修改**：自上游 v0.4.5（commit `1822e41`）起的修改（包括宿主 `turn+step` 步骤删除、统计页单步/多选删除、对话页还原、相关测试与文档），Copyright (c) 2026 suishixingkong，追加 **MIT + No Capture License（MITNC-1.1）**，见 [LICENSE-MITNC-1.1](./LICENSE-MITNC-1.1) 与 [NOTICE](./NOTICE)。该许可为源码可用许可（非 OSI 开源），对 Excluded Party 保留全部权利，详见许可正文。
 
 ---
 
@@ -254,6 +255,7 @@ npm test
 - Reads both session formats v3 and v4: the hidden ledger recognizes `{kind:'plugin', plugin:'dsh-delete-turn'}` and `{kind:'plugin:dsh-delete-turn'}`.
 - No DSH source is modified and no private event type is written.
 
-### License
+### License and copyright notice
 
-MIT
+- **Original work**: Copyright (c) 2026 DDDMUC, licensed under the MIT License — see [LICENSE](./LICENSE). The original copyright and permission notices remain in effect.
+- **Modifications in this repository**: changes made after upstream v0.4.5 (commit `1822e41`), including host `turn+step` step deletion, statistics-tab per-step delete and multi-select, conversation-tab restoration, and related tests and documentation, are Copyright (c) 2026 suishixingkong and are additionally licensed under the **MIT + No Capture License (MITNC-1.1)** — see [LICENSE-MITNC-1.1](./LICENSE-MITNC-1.1) and [NOTICE](./NOTICE). It is a source-available license (not OSI open source) that reserves all rights against Excluded Parties as defined in the license text.
