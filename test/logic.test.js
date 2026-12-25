@@ -12,6 +12,7 @@ import {
   planBatch,
   planRange,
   sourceOwnsPlugin,
+  stepStatesOf,
   turnableSeqs,
 } from '../src/logic.js'
 
@@ -590,4 +591,104 @@ test('a batch is planned against one surface, so a part inside another is not st
   assert.deepEqual(planBatch(log, nodes, [{ mode: 'turn', seq: 10 }, { mode: 'turn', seq: 10 }]).length, 1, 'repeats collapse')
   assert.throws(() => planBatch(log, nodes, []), (error) => error instanceof PlanError && error.code === 'invalid')
   assert.throws(() => planBatch(log, nodes, [null]), (error) => error instanceof PlanError && error.code === 'invalid')
+})
+
+test('a step range is addressable by turn and step, the way the statistics tab knows it', () => {
+  const log = baseLog()
+  const nodes = foldSurface(log).nodes
+  // The last live member of step 1 is the tool result (seq 7); planRange's
+  // existing step branch still gathers the assistant message (seq 6) with it.
+  const first = planRange(log, nodes, { mode: 'step', turn: 1, step: 1 })
+  assert.deepEqual(first.shadowed, [6, 7])
+  assert.equal(first.startSeq, 6)
+  assert.equal(first.endSeq, 7)
+  assert.equal(first.targetSeq, 7)
+  assert.equal(first.turn, 1)
+  assert.equal(first.step, 1)
+
+  const second = planRange(log, nodes, { mode: 'step', turn: 1, step: 2 })
+  assert.deepEqual(second.shadowed, [8])
+  assert.equal(second.turn, 1)
+  assert.equal(second.step, 2)
+
+  assert.throws(
+    () => planRange(log, nodes, { mode: 'step', turn: 1, step: 99 }),
+    (error) => error instanceof PlanError && error.code === 'not-deletable',
+  )
+  // A turn-only step request has no step number to resolve and is refused.
+  assert.throws(
+    () => planRange(log, nodes, { mode: 'step', turn: 1 }),
+    (error) => error instanceof PlanError && error.code === 'not-deletable',
+  )
+})
+
+test('a batch keeps two steps of the same turn distinct', () => {
+  const log = baseLog()
+  const nodes = foldSurface(log).nodes
+  // Step 1 = [6, 7], step 2 = [8] on the surface: adjacent, so they fuse into
+  // ONE window. If the dedupe key ignored `step`, the second target would
+  // collide with the first and the batch would cover only [6, 7].
+  const plans = planBatch(log, nodes, [
+    { mode: 'step', turn: 1, step: 1 },
+    { mode: 'step', turn: 1, step: 2 },
+  ])
+  assert.equal(plans.length, 1)
+  assert.equal(plans[0].mode, 'batch')
+  assert.deepEqual(plans[0].shadowed, [6, 7, 8])
+  assert.deepEqual(plans[0].parts, [
+    { mode: 'step', targetSeq: 7 },
+    { mode: 'step', targetSeq: 8 },
+  ])
+})
+
+test('stepStatesOf advertises live steps, labels deleted ones, and agrees with the planner', () => {
+  const log = baseLog()
+  const nodes = foldSurface(log).nodes
+  assert.deepEqual(stepStatesOf(log, nodes, []), [
+    { turn: 1, step: 1, state: 'deletable', seqs: [6, 7] },
+    { turn: 1, step: 2, state: 'deletable', seqs: [8] },
+    { turn: 2, step: 1, state: 'deletable', seqs: [13] },
+  ])
+
+  const deletedLog = [...log, deletionReplacement(15, [6, 7])]
+  const deletedNodes = foldSurface(deletedLog).nodes
+  const hidden = hiddenEntries(deletedLog)
+  assert.deepEqual(stepStatesOf(deletedLog, deletedNodes, hidden), [
+    { turn: 1, step: 1, state: 'deleted', seqs: [6, 7] },
+    { turn: 1, step: 2, state: 'deletable', seqs: [8] },
+    { turn: 2, step: 1, state: 'deletable', seqs: [13] },
+  ])
+  for (const entry of stepStatesOf(deletedLog, deletedNodes, hidden)) {
+    if (entry.state !== 'deletable') continue
+    const plan = planRange(deletedLog, deletedNodes, { mode: 'step', turn: entry.turn, step: entry.step })
+    assert.deepEqual(plan.shadowed, entry.seqs, `advertised ${entry.turn}:${entry.step} must plan its own members`)
+  }
+
+  // Compaction (another producer's replacement) leaves the step neither live
+  // nor hidden by us: it is omitted instead of advertised or labelled deleted.
+  const compacted = event(
+    30,
+    'user/message',
+    {
+      id: 'compact-1',
+      role: 'user',
+      content: [{ type: 'text', text: 'compacted' }],
+      source: { kind: 'plugin', plugin: 'compact' },
+    },
+    { surfaceOp: { op: 'replace', startSeq: 8, endSeq: 8 }, sourceEventSeqs: [8] },
+  )
+  const compactedLog = [...log, compacted]
+  const compactedNodes = foldSurface(compactedLog).nodes
+  assert.deepEqual(
+    stepStatesOf(compactedLog, compactedNodes, hiddenEntries(compactedLog)).map((entry) => `${entry.turn}:${entry.step}:${entry.state}`),
+    ['1:1:deletable', '2:1:deletable'],
+  )
+  // A partially compacted step still offers deletion of what remains live.
+  const partially = [...log, deletionReplacement(31, [13])]
+  const partiallyNodes = foldSurface(partially).nodes
+  assert.deepEqual(stepStatesOf(partially, partiallyNodes, hiddenEntries(partially)), [
+    { turn: 1, step: 1, state: 'deletable', seqs: [6, 7] },
+    { turn: 1, step: 2, state: 'deletable', seqs: [8] },
+    { turn: 2, step: 1, state: 'deleted', seqs: [13] },
+  ])
 })

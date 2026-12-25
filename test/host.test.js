@@ -641,3 +641,179 @@ test('path-unsafe session ids are still refused', async () => {
     assert.equal(res.body.code, 'invalid', `must refuse ${JSON.stringify(id)}`)
   }
 })
+
+// --- statistics tab: steps addressed by (turn, step) -------------------------
+
+function buildStepEvents() {
+  const append = (type, data) => ({ type, data, surfaceOp: 'append' })
+  return [
+    { seq: 0, time: 1, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, time: 2, type: 'step/start', data: { turn: 1, step: 1 } },
+    {
+      seq: 2,
+      time: 3,
+      ...append('system/message', {
+        turn: 1,
+        step: 1,
+        message: { id: 'sys-1', role: 'system', content: [{ type: 'text', text: 'sys' }], source: { kind: 'plugin', plugin: 'test' } },
+      }),
+    },
+    {
+      seq: 3,
+      time: 4,
+      ...append('user/message', {
+        id: 'u-1', role: 'user', content: [{ type: 'text', text: 'hello' }], source: { kind: 'user' },
+      }),
+    },
+    {
+      seq: 4,
+      time: 5,
+      ...append('assistant/message', {
+        turn: 1,
+        step: 1,
+        message: { id: 'a-1', role: 'assistant', content: [{ type: 'text', text: 'step one' }], source: { kind: 'model' } },
+      }),
+    },
+    {
+      seq: 5,
+      time: 6,
+      ...append('tool/result', {
+        turn: 1,
+        step: 1,
+        message: { id: 't-1', role: 'user', content: [{ type: 'tool_result', toolCallId: 'c1' }], source: { kind: 'tool', callId: 'c1' } },
+      }),
+    },
+    { seq: 6, time: 7, type: 'step/end', data: { turn: 1, step: 1 } },
+    { seq: 7, time: 8, type: 'step/start', data: { turn: 1, step: 2 } },
+    {
+      seq: 8,
+      time: 9,
+      ...append('assistant/message', {
+        turn: 1,
+        step: 2,
+        message: { id: 'a-2', role: 'assistant', content: [{ type: 'text', text: 'step two' }], source: { kind: 'model' } },
+      }),
+    },
+    { seq: 9, time: 10, type: 'step/end', data: { turn: 1, step: 2 } },
+    { seq: 10, time: 11, type: 'turn/end', data: { turn: 1 } },
+  ]
+}
+
+async function getState(ctx, calls) {
+  apply(ctx)
+  const route = calls.routes.get('/dsh-delete-turn/state')
+  assert.ok(route, 'the state route must be registered')
+  const res = fakeRes()
+  await route.handler(fakeGet(`/dsh-delete-turn/state?sessionId=${SESSION_ID}`), res)
+  return { status: res.statusCode, payload: JSON.parse(res.body) }
+}
+
+test('the state route advertises deletable steps by turn and step', async () => {
+  const events = buildStepEvents()
+  const { ctx, calls } = harness(events)
+  const { status, payload } = await getState(ctx, calls)
+  assert.equal(status, 200)
+  assert.deepEqual(payload.stepStates, [
+    { turn: 1, step: 1, state: 'deletable', seqs: [4, 5] },
+    { turn: 1, step: 2, state: 'deletable', seqs: [8] },
+  ])
+})
+
+test('a step delete from the statistics tab resolves (turn, step) to its live window', async () => {
+  const events = buildStepEvents()
+  const { ctx, calls } = harness(events)
+  const res = await callRoute(ctx, calls, '/dsh-delete-turn/delete', { sessionId: SESSION_ID, mode: 'step', turn: 1, step: 1 })
+  assert.equal(res.status, 200, JSON.stringify(res.body))
+  assert.equal(calls.carriers.length, 1)
+  const [carrier] = calls.carriers
+  assert.deepEqual(carrier.intent.surfaceOp, { op: 'replace', startSeq: 4, endSeq: 5 })
+  assert.deepEqual(carrier.intent.sourceEventSeqs, [4, 5])
+  assert.deepEqual(carrier.data.source, { kind: 'plugin:dsh-delete-turn', op: 'delete', turn: 1 })
+  assert.deepEqual(res.body.hidden, [
+    { seq: 4, mode: 'step' },
+    { seq: 5, mode: 'step' },
+  ])
+})
+
+test('the delete route matches the stepStates advertisement for turn+step targets', async () => {
+  const events = buildStepEvents()
+  const { ctx, calls } = harness(events)
+  const { payload } = await getState(ctx, calls)
+  for (const entry of payload.stepStates) {
+    assert.doesNotThrow(
+      () => planRange(events, foldSurface(events).nodes, { mode: 'step', turn: entry.turn, step: entry.step }),
+      `advertised step ${entry.turn}:${entry.step} must be accepted by the planner`,
+    )
+  }
+  const missing = await callRoute(ctx, calls, '/dsh-delete-turn/delete', { sessionId: SESSION_ID, mode: 'step', turn: 1, step: 99 })
+  assert.equal(missing.status, 400)
+  assert.equal(missing.body.code, 'not-deletable')
+  assert.equal(calls.carriers.length, 0)
+})
+
+test('a batch of statistics steps keeps each (turn, step) target and fuses adjacent windows', async () => {
+  const events = buildStepEvents()
+  const { ctx, calls } = harness(events)
+  const res = await callRoute(ctx, calls, '/dsh-delete-turn/delete', {
+    sessionId: SESSION_ID,
+    targets: [
+      { mode: 'step', turn: 1, step: 1 },
+      { mode: 'step', turn: 1, step: 2 },
+    ],
+  })
+  assert.equal(res.status, 200, JSON.stringify(res.body))
+  assert.equal(calls.carriers.length, 1, 'the two adjacent step windows fuse into one carrier')
+  assert.deepEqual(calls.carriers[0].intent.surfaceOp, { op: 'replace', startSeq: 4, endSeq: 8 })
+  assert.deepEqual(calls.carriers[0].intent.sourceEventSeqs, [4, 5, 8])
+  assert.deepEqual(res.body.hidden, [
+    { seq: 4, mode: 'batch' },
+    { seq: 5, mode: 'batch' },
+    { seq: 8, mode: 'batch' },
+  ])
+})
+
+test('the state route labels a step already deleted by this plugin and keeps the rest', async () => {
+  const base = buildStepEvents()
+  const carrier = {
+    seq: 11,
+    time: 12,
+    type: 'user/message',
+    data: { id: 'del-11', role: 'user', content: [{ type: 'text', text: '\u200b' }], source: { kind: 'plugin:dsh-delete-turn', op: 'delete', turn: 1 } },
+    surfaceOp: { op: 'replace', startSeq: 4, endSeq: 5 },
+    sourceEventSeqs: [4, 5],
+  }
+  const { ctx, calls } = harness([...base, carrier])
+  const { status, payload } = await getState(ctx, calls)
+  assert.equal(status, 200)
+  assert.equal(payload.surface.includes(4), false)
+  assert.deepEqual(payload.stepStates, [
+    { turn: 1, step: 1, state: 'deleted', seqs: [4, 5] },
+    { turn: 1, step: 2, state: 'deletable', seqs: [8] },
+  ])
+  // The surviving step still accepts its advertised (turn, step) target.
+  const second = harness([...base, carrier])
+  const res = await callRoute(second.ctx, second.calls, '/dsh-delete-turn/delete', { sessionId: SESSION_ID, mode: 'step', turn: 1, step: 2 })
+  assert.equal(res.status, 200, JSON.stringify(res.body))
+  assert.deepEqual(second.calls.carriers[0].intent.surfaceOp, { op: 'replace', startSeq: 8, endSeq: 8 })
+})
+
+test('an empty session advertises no steps', async () => {
+  const { ctx, calls } = harness([])
+  const web = {
+    register(spec) { calls.routes.set(spec.path, spec); return () => {} },
+  }
+  // An empty session has no event log at all: sessionQuery returns no events.
+  const emptyCtx = {
+    effect: (fn) => fn(),
+    inject() {},
+    get(name) {
+      if (name === 'webServer') return web
+      if (name === 'sessionQuery') return { readSession: async () => undefined }
+      return ctx.get(name)
+    },
+  }
+  const { status, payload } = await getState(emptyCtx, calls)
+  assert.equal(status, 200)
+  assert.deepEqual(payload.stepStates, [])
+  assert.deepEqual(payload.hidden, [])
+})

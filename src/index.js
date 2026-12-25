@@ -3,8 +3,8 @@
 // Two loopback-only JSON routes:
 //
 //   GET  /dsh-delete-turn/state?sessionId=<id>
-//   POST /dsh-delete-turn/delete   { sessionId, mode, seq?, messageId?, turn? }
-//                                  { sessionId, targets: [{ mode, seq?, turn? }] }
+//   POST /dsh-delete-turn/delete   { sessionId, mode, seq?, messageId?, turn?, step? }
+//                                  { sessionId, targets: [{ mode, seq?, turn?, step? }] }
 //
 // A deletion appends ONE turn-less `user/message` carrier carrying the official
 // surface intent `{ surfaceOp: { op: 'replace', startSeq, endSeq } }` and the
@@ -40,6 +40,7 @@ import {
   openTurn,
   planBatch,
   planRange,
+  stepStatesOf,
   turnableSeqs,
 } from './logic.js'
 
@@ -444,6 +445,7 @@ async function computeState(ctx, sessionId) {
       hidden: [],
       surface: [],
       replyTurns: [],
+      stepStates: [],
       turnSeqs: [],
       edits: [],
       markerTurns: [],
@@ -458,13 +460,17 @@ async function computeState(ctx, sessionId) {
   // The live surface is what a delete will actually be validated against, so
   // expose exactly that when the session is open.
   const surfaceNodes = surfaceOf(ctx, sessionId, events)
+  const hidden = hiddenEntriesOfFold(folded, events)
   const payload = {
-    hidden: hiddenEntriesOfFold(folded, events),
+    hidden,
     // The current surface lets the browser half tell a row that still has
     // context content from one whose content a compaction already removed;
     // `replyTurns` narrows that to turns with an actually deletable reply.
     surface: surfaceNodes,
     replyTurns: deletableReplyTurns(events, surfaceNodes),
+    // 统计页的步骤行只有 (turn, step)，这里下发每个步骤当前能否删除、是否已经
+    // 被本插件删除，以及对应的表面 seq（客户端删完立刻用来更新行状态）。
+    stepStates: stepStatesOf(events, surfaceNodes, hidden),
     // Rows that may offer the turn-delete action. The list is produced by the
     // SAME planner check the route uses (see turnableSeqs), so a row never
     // advertises a turn delete the host would refuse.
@@ -651,6 +657,7 @@ async function deleteTarget(ctx, sessionId, body) {
             seq: typeof body.seq === 'number' ? body.seq : undefined,
             messageId: typeof body.messageId === 'string' ? body.messageId : undefined,
             turn: typeof body.turn === 'number' ? body.turn : undefined,
+            step: typeof body.step === 'number' ? body.step : undefined,
           }),
         ]
   } catch (error) {

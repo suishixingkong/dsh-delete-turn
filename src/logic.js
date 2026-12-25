@@ -586,7 +586,7 @@ export function planBatch(events, surfaceNodes, targets) {
   const seen = new Set()
   for (const request of targets) {
     if (!request || typeof request !== 'object') throw new PlanError('invalid', 'every target must be an object')
-    const key = [request.mode, request.seq, request.turn, request.messageId].join('|')
+    const key = [request.mode, request.seq, request.turn, request.step, request.messageId].join('|')
     if (seen.has(key)) continue
     seen.add(key)
     const plan = planRange(events, surfaceNodes, request)
@@ -666,6 +666,27 @@ function resolveTargetSeq(events, surfaceNodes, request, mode) {
       }
     }
   }
+  // 统计页的步骤行只有轮次号与步骤号（没有 seq）。mode=step 时按 (turn, step)
+  // 取该步骤当前表面上最后一个 assistant/message 或 tool/result 节点；planRange
+  // 的 step 分支会把它同一步的助手消息与全部工具结果合成一个连续窗口。
+  if (
+    targetSeq === undefined &&
+    mode === 'step' &&
+    typeof request.turn === 'number' &&
+    typeof request.step === 'number'
+  ) {
+    const bySeq = new Map(events.map((event) => [event.seq, event]))
+    for (let index = surfaceNodes.length - 1; index >= 0; index -= 1) {
+      const seq = surfaceNodes[index]
+      const event = bySeq.get(seq)
+      if (!event || (event.type !== 'assistant/message' && event.type !== 'tool/result')) continue
+      const data = event.data
+      if (data && data.turn === request.turn && data.step === request.step) {
+        targetSeq = seq
+        break
+      }
+    }
+  }
   return targetSeq
 }
 
@@ -733,5 +754,60 @@ export function turnableSeqs(events, surfaceNodes) {
       // A prompt whose turn cannot be removed offers no entry.
     }
   }
+  return out
+}
+
+/**
+ * Publish every step that still has a deletable surface window, and every step
+ * this plugin has already deleted (so the statistics view can label it).
+ *
+ * The statistics tab addresses a row by `(turn, step)`, not by `seq`. A step is
+ * deletable exactly when it owns at least one live `assistant/message` or
+ * `tool/result` surface node: {@link planRange}'s `step` branch then gathers
+ * all live members of that step into one contiguous window (the system head is
+ * protected there and never belongs to a step). `seqs` is the live member list
+ * for a deletable step and the shadowed member list for a deleted one; the
+ * browser half uses it to mark a row as deleted immediately after a delete
+ * response names the shadowed seqs, without waiting for another `/state` round
+ * trip.
+ *
+ * A step whose content left the surface through official compaction (or any
+ * other producer) is neither live nor hidden by this plugin, so it is omitted
+ * and offers no entry — matching the transcript's gate.
+ *
+ * @param events - complete contiguous raw event log.
+ * @param surfaceNodes - current surface seqs in model order.
+ * @param hidden - this plugin's shadowed entries (`{ seq, mode, replacement? }`).
+ * @returns `[{ turn, step, state: 'deletable' | 'deleted', seqs }]` sorted by turn then step.
+ */
+export function stepStatesOf(events, surfaceNodes, hidden = []) {
+  const surface = new Set(surfaceNodes)
+  const hiddenSeqs = new Set()
+  for (const item of Array.isArray(hidden) ? hidden : []) {
+    if (item && typeof item.seq === 'number') hiddenSeqs.add(item.seq)
+  }
+  const buckets = new Map()
+  for (const event of events) {
+    if (event.type !== 'assistant/message' && event.type !== 'tool/result') continue
+    const data = event.data
+    if (!data || typeof data.turn !== 'number' || typeof data.step !== 'number') continue
+    const key = String(data.turn) + ':' + String(data.step)
+    let bucket = buckets.get(key)
+    if (bucket === undefined) {
+      bucket = { turn: data.turn, step: data.step, live: [], hidden: [] }
+      buckets.set(key, bucket)
+    }
+    if (surface.has(event.seq)) bucket.live.push(event.seq)
+    else if (hiddenSeqs.has(event.seq)) bucket.hidden.push(event.seq)
+  }
+  const out = []
+  for (const bucket of buckets.values()) {
+    if (bucket.live.length > 0) {
+      out.push({ turn: bucket.turn, step: bucket.step, state: 'deletable', seqs: bucket.live })
+    } else if (bucket.hidden.length > 0) {
+      out.push({ turn: bucket.turn, step: bucket.step, state: 'deleted', seqs: bucket.hidden })
+    }
+  }
+  out.sort((left, right) => left.turn - right.turn || left.step - right.step)
   return out
 }
